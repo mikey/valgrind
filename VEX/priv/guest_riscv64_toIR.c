@@ -2307,9 +2307,21 @@ static Bool dis_RV64Zb(/*MB_OUT*/ DisResult* dres,
       const HChar* name = NULL;
       IRExpr* expr = NULL;
       switch (rs2) {
-      case 0b00000: name = "clz";    expr = unop(Iop_ClzNat64, getIReg64(rs1)); break;
-      case 0b00001: name = "ctz";    expr = unop(Iop_CtzNat64, getIReg64(rs1)); break;
-      case 0b00010: name = "cpop";   expr = unop(Iop_PopCount64, getIReg64(rs1)); break;
+      case 0b00000: name = "clz";
+         expr = mkIRExprCCall(Ity_I64, 0, "riscv64g_clz64",
+                              riscv64g_clz64,
+                              mkIRExprVec_1(getIReg64(rs1)));
+         break;
+      case 0b00001: name = "ctz";
+         expr = mkIRExprCCall(Ity_I64, 0, "riscv64g_ctz64",
+                              riscv64g_ctz64,
+                              mkIRExprVec_1(getIReg64(rs1)));
+         break;
+      case 0b00010: name = "cpop";
+         expr = mkIRExprCCall(Ity_I64, 0, "riscv64g_popcount64",
+                              riscv64g_popcount64,
+                              mkIRExprVec_1(getIReg64(rs1)));
+         break;
       case 0b00100: name = "sext.b";
          expr = binop(Iop_Sar64,
                       binop(Iop_Shl64, getIReg64(rs1), mkU8(56)),
@@ -2338,9 +2350,21 @@ static Bool dis_RV64Zb(/*MB_OUT*/ DisResult* dres,
       const HChar* name = NULL;
       IRExpr* expr32 = NULL;
       switch (rs2) {
-      case 0b00000: name = "clzw";  expr32 = unop(Iop_ClzNat32, getIReg32(rs1)); break;
-      case 0b00001: name = "ctzw";  expr32 = unop(Iop_CtzNat32, getIReg32(rs1)); break;
-      case 0b00010: name = "cpopw"; expr32 = unop(Iop_PopCount32, getIReg32(rs1)); break;
+      case 0b00000: name = "clzw";
+         expr32 = mkIRExprCCall(Ity_I32, 0, "riscv64g_clz32",
+                                riscv64g_clz32,
+                                mkIRExprVec_1(getIReg32(rs1)));
+         break;
+      case 0b00001: name = "ctzw";
+         expr32 = mkIRExprCCall(Ity_I32, 0, "riscv64g_ctz32",
+                                riscv64g_ctz32,
+                                mkIRExprVec_1(getIReg32(rs1)));
+         break;
+      case 0b00010: name = "cpopw";
+         expr32 = mkIRExprCCall(Ity_I32, 0, "riscv64g_popcount32",
+                                riscv64g_popcount32,
+                                mkIRExprVec_1(getIReg32(rs1)));
+         break;
       }
       if (name != NULL) {
          if (rd != 0)

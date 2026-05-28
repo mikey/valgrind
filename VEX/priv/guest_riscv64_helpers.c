@@ -374,6 +374,17 @@ UInt riscv64g_calculate_fflags_fmadd_d(Double a1,
 ULong riscv64g_calculate_fclass_s(Float a1) { CALCULATE_FCLASS("fclass.s"); }
 ULong riscv64g_calculate_fclass_d(Double a1) { CALCULATE_FCLASS("fclass.d"); }
 
+/* CALLED FROM GENERATED CODE: CLEAN HELPERS.  Zbb count-bits helpers
+   (see header for rationale).  GCC lowers these to the host's native
+   instructions -- on Zbb-capable cores that's cpop/clz/ctz, otherwise
+   a SWAR sequence. */
+ULong riscv64g_popcount64(ULong x) { return __builtin_popcountll(x); }
+ULong riscv64g_clz64(ULong x)      { return x ? __builtin_clzll(x) : 64; }
+ULong riscv64g_ctz64(ULong x)      { return x ? __builtin_ctzll(x) : 64; }
+UInt  riscv64g_popcount32(UInt x)  { return __builtin_popcount(x); }
+UInt  riscv64g_clz32(UInt x)       { return x ? __builtin_clz(x) : 32; }
+UInt  riscv64g_ctz32(UInt x)       { return x ? __builtin_ctz(x) : 32; }
+
 /*------------------------------------------------------------*/
 /*--- Flag-helpers translation-time function specialisers. ---*/
 /*--- These help iropt specialise calls the above run-time ---*/

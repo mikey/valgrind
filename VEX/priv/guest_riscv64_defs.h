@@ -129,6 +129,16 @@ UInt riscv64g_calculate_fflags_fmadd_d(Double a1,
 ULong riscv64g_calculate_fclass_s(Float a1);
 ULong riscv64g_calculate_fclass_d(Double a1);
 
+/* Zbb count-bits helpers.  The riscv64 host backend does not implement
+   the Iop_{Clz,Ctz,PopCount}Nat{32,64} IR ops, so dis_RV64Zb lowers the
+   Zbb cpop / clz / ctz family through CCalls to these helpers. */
+ULong riscv64g_popcount64(ULong x);
+ULong riscv64g_clz64(ULong x);
+ULong riscv64g_ctz64(ULong x);
+UInt  riscv64g_popcount32(UInt x);
+UInt  riscv64g_clz32(UInt x);
+UInt  riscv64g_ctz32(UInt x);
+
 #endif /* ndef __VEX_GUEST_RISCV64_DEFS_H */
 
 /*--------------------------------------------------------------------*/
