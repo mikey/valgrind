@@ -4844,6 +4844,55 @@ static Bool dis_opivi(/*MB_OUT*/ DisResult* dres,
    }
 }
 
+/* vmv.v.x vd, rs1 (OPIVX, funct6 010111, vm=1, vs2 must be 0):
+      vd[i] = sign-extend(rs1) at SEW
+   vmerge.vxm vd, vs2, rs1, v0 (OPIVX, funct6 010111, vm=0):
+      vd[i] = v0.mask[i] ? rs1 : vs2[i]
+*/
+static Bool dis_vmerge_vxm(/*MB_OUT*/ DisResult* dres,
+                           /*OUT*/ IRSB*         irsb,
+                           UInt                  insn,
+                           Addr                  guest_pc_curr_instr,
+                           VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   UInt rs1 = INSN(19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt sew_b = get_sew(guest) / 8;
+   IRType ty  = integerIRTypeOfSize(sew_b);
+
+   /* rs1 (XLEN bits) narrowed to element type. */
+   IRExpr* scalar64 = getIReg64(rs1);
+   IRExpr* scalar   = narrow_64to(scalar64, sew_b * 8);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt offset = i * sew_b;
+      IRExpr* res;
+      if (vm == 1) {
+         res = scalar;
+      } else {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0 /* v0 */, mask_outer_offset,
+                                             Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, scalar,
+                                 getVReg(vs2, offset, ty));
+      }
+      putVReg(irsb, vd, offset, res);
+   }
+
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_opivx(/*MB_OUT*/ DisResult* dres,
                       /*OUT*/ IRSB*         irsb,
                       UInt                  insn,
@@ -4853,6 +4902,8 @@ static Bool dis_opivx(/*MB_OUT*/ DisResult* dres,
    UInt funct6 = INSN(31, 26);
 
    switch (funct6) {
+   case 0b010111:
+      return dis_vmerge_vxm(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b011110:
       return dis_vmsgtu_vx(dres, irsb, insn, guest_pc_curr_instr, guest);
    default:
