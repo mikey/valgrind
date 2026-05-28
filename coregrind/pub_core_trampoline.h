@@ -185,6 +185,11 @@ extern Addr   VG_(riscv64_linux_SUBST_FOR_rt_sigreturn);
 extern HChar* VG_(riscv64_linux_REDIR_FOR_index)( const HChar*, Int );
 extern SizeT  VG_(riscv64_linux_REDIR_FOR_strlen)( const HChar* );
 extern Int    VG_(riscv64_linux_REDIR_FOR_strcmp)( const HChar*, const HChar* );
+extern void*  VG_(riscv64_linux_REDIR_FOR_memset)( void*, Int, SizeT );
+extern void*  VG_(riscv64_linux_REDIR_FOR_memcpy)( void*, const void*, SizeT );
+extern void*  VG_(riscv64_linux_REDIR_FOR_memmove)( void*, const void*, SizeT );
+extern Int    VG_(riscv64_linux_REDIR_FOR_memcmp)( const void*, const void*, SizeT );
+extern Int    VG_(riscv64_linux_REDIR_FOR_strncmp)( const HChar*, const HChar*, SizeT );
 #endif
 
 #if defined(VGP_x86_solaris)

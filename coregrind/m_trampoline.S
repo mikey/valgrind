@@ -1728,6 +1728,123 @@ VG_(riscv64_linux_REDIR_FOR_strcmp):
         j 0b                   /* and back to the start */
 .size VG_(riscv64_linux_REDIR_FOR_strcmp), .-VG_(riscv64_linux_REDIR_FOR_strcmp)
 
+/* Disable RVC throughout the bulk-memory redirects below: the
+   assembler would otherwise emit c.sb / c.lbu (Zcb) compressed forms
+   that valgrind's RISC-V front end does not yet decode. */
+.option push
+.option norvc
+
+/* Simple memset that avoids RVV/Zb instructions glibc's ld.so memset
+   uses on hardware-capable cores.  Standard ABI: a0 = dest, a1 = c,
+   a2 = n; returns a0. */
+.global VG_(riscv64_linux_REDIR_FOR_memset)
+.type   VG_(riscv64_linux_REDIR_FOR_memset), @function
+VG_(riscv64_linux_REDIR_FOR_memset):
+	mv a3, a0              /* save original dest */
+	beqz a2, 2f            /* skip if length zero */
+1:
+	sb a1, 0(a3)           /* store byte */
+	addi a3, a3, 1         /* advance pointer */
+	addi a2, a2, -1        /* decrement count */
+	bnez a2, 1b
+2:
+	ret
+.size VG_(riscv64_linux_REDIR_FOR_memset), .-VG_(riscv64_linux_REDIR_FOR_memset)
+
+/* Simple memcpy.  a0 = dest, a1 = src, a2 = n; returns a0. */
+.global VG_(riscv64_linux_REDIR_FOR_memcpy)
+.type   VG_(riscv64_linux_REDIR_FOR_memcpy), @function
+VG_(riscv64_linux_REDIR_FOR_memcpy):
+	mv a3, a0              /* save original dest */
+	beqz a2, 2f
+1:
+	lbu a4, 0(a1)
+	sb a4, 0(a3)
+	addi a1, a1, 1
+	addi a3, a3, 1
+	addi a2, a2, -1
+	bnez a2, 1b
+2:
+	ret
+.size VG_(riscv64_linux_REDIR_FOR_memcpy), .-VG_(riscv64_linux_REDIR_FOR_memcpy)
+
+/* Simple memmove.  a0 = dest, a1 = src, a2 = n; returns a0. */
+.global VG_(riscv64_linux_REDIR_FOR_memmove)
+.type   VG_(riscv64_linux_REDIR_FOR_memmove), @function
+VG_(riscv64_linux_REDIR_FOR_memmove):
+	beqz a2, 4f
+	bgeu a1, a0, 1f        /* if src >= dest, copy forward */
+	mv a3, a0
+	add a4, a0, a2         /* dest end */
+	add a5, a1, a2         /* src end */
+	bgeu a1, a3, 1f        /* src >= dest, forward is fine */
+	/* overlap with src < dest: copy backward */
+3:
+	addi a4, a4, -1
+	addi a5, a5, -1
+	lbu a6, 0(a5)
+	sb a6, 0(a4)
+	addi a2, a2, -1
+	bnez a2, 3b
+	ret
+1:
+	mv a3, a0
+2:
+	lbu a4, 0(a1)
+	sb a4, 0(a3)
+	addi a1, a1, 1
+	addi a3, a3, 1
+	addi a2, a2, -1
+	bnez a2, 2b
+4:
+	ret
+.size VG_(riscv64_linux_REDIR_FOR_memmove), .-VG_(riscv64_linux_REDIR_FOR_memmove)
+
+/* Simple memcmp.  a0 = s1, a1 = s2, a2 = n; returns int. */
+.global VG_(riscv64_linux_REDIR_FOR_memcmp)
+.type   VG_(riscv64_linux_REDIR_FOR_memcmp), @function
+VG_(riscv64_linux_REDIR_FOR_memcmp):
+	beqz a2, 2f
+1:
+	lbu a3, 0(a0)
+	lbu a4, 0(a1)
+	bne a3, a4, 3f
+	addi a0, a0, 1
+	addi a1, a1, 1
+	addi a2, a2, -1
+	bnez a2, 1b
+2:
+	li a0, 0
+	ret
+3:
+	subw a0, a3, a4
+	ret
+.size VG_(riscv64_linux_REDIR_FOR_memcmp), .-VG_(riscv64_linux_REDIR_FOR_memcmp)
+
+/* Simple strncmp.  a0 = s1, a1 = s2, a2 = n; returns int. */
+.global VG_(riscv64_linux_REDIR_FOR_strncmp)
+.type   VG_(riscv64_linux_REDIR_FOR_strncmp), @function
+VG_(riscv64_linux_REDIR_FOR_strncmp):
+	beqz a2, 2f
+1:
+	lbu a3, 0(a0)
+	lbu a4, 0(a1)
+	bne a3, a4, 3f
+	beqz a3, 2f
+	addi a0, a0, 1
+	addi a1, a1, 1
+	addi a2, a2, -1
+	bnez a2, 1b
+2:
+	li a0, 0
+	ret
+3:
+	subw a0, a3, a4
+	ret
+.size VG_(riscv64_linux_REDIR_FOR_strncmp), .-VG_(riscv64_linux_REDIR_FOR_strncmp)
+
+.option pop
+
 .global VG_(trampoline_stuff_end)
 VG_(trampoline_stuff_end):
 

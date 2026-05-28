@@ -1749,20 +1749,56 @@ void VG_(redir_initialise) ( void )
 
 #  elif defined(VGP_riscv64_linux)
    if (0==VG_(strcmp)("Memcheck", VG_(details).name)) {
+      /* Recent glibc (>= 2.43) strips strlen and strcmp from ld.so on
+         riscv64; they're replaced by strncmp or inlined.  Don't require
+         them: redirect only if the symbol is actually present. */
       add_hardwired_spec(
          "ld-linux-riscv64-lp64d.so.1", "strlen",
          (Addr)&VG_(riscv64_linux_REDIR_FOR_strlen),
-         complain_about_stripped_glibc_ldso
+         NULL
       );
       add_hardwired_spec(
          "ld-linux-riscv64-lp64d.so.1", "index",
          (Addr)&VG_(riscv64_linux_REDIR_FOR_index),
-         complain_about_stripped_glibc_ldso
+         NULL
       );
       add_hardwired_spec(
          "ld-linux-riscv64-lp64d.so.1", "strcmp",
          (Addr)&VG_(riscv64_linux_REDIR_FOR_strcmp),
+         NULL
+      );
+      /* Glibc 2.43 compiled for hardware with RVV / Zb* extensions uses
+         vector and bit-manipulation instructions inside ld.so's own
+         memset / memcpy / memmove / memcmp / strncmp.  Valgrind's VEX
+         doesn't decode the RVV ops, so substitute simple scalar
+         versions before _dl_start uses them.  These symbols are local
+         in modern ld.so, so they live in the separate debuginfo
+         file -- mark one mandatory so the debuginfo is actually
+         loaded by the redirector. */
+      add_hardwired_spec(
+         "ld-linux-riscv64-lp64d.so.1", "memset",
+         (Addr)&VG_(riscv64_linux_REDIR_FOR_memset),
          complain_about_stripped_glibc_ldso
+      );
+      add_hardwired_spec(
+         "ld-linux-riscv64-lp64d.so.1", "memcpy",
+         (Addr)&VG_(riscv64_linux_REDIR_FOR_memcpy),
+         NULL
+      );
+      add_hardwired_spec(
+         "ld-linux-riscv64-lp64d.so.1", "memmove",
+         (Addr)&VG_(riscv64_linux_REDIR_FOR_memmove),
+         NULL
+      );
+      add_hardwired_spec(
+         "ld-linux-riscv64-lp64d.so.1", "memcmp",
+         (Addr)&VG_(riscv64_linux_REDIR_FOR_memcmp),
+         NULL
+      );
+      add_hardwired_spec(
+         "ld-linux-riscv64-lp64d.so.1", "strncmp",
+         (Addr)&VG_(riscv64_linux_REDIR_FOR_strncmp),
+         NULL
       );
    }
 
