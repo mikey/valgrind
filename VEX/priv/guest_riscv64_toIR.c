@@ -4434,6 +4434,49 @@ static Bool dis_vadd_vi(/*MB_OUT*/ DisResult* dres,
    return True;
 }
 
+/* vadd.vx vd, vs2, rs1: vd[i] = (vs2[i] + rs1) truncated to SEW. */
+static Bool dis_vadd_vx(/*MB_OUT*/ DisResult* dres,
+                        /*OUT*/ IRSB*         irsb,
+                        UInt                  insn,
+                        Addr                  guest_pc_curr_instr,
+                        VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   UInt rs1 = INSN(19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt sew   = get_sew(guest);
+   UInt sew_b = sew / 8;
+   IRType ty  = integerIRTypeOfSize(sew_b);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt offset = i * sew_b;
+      IRExpr* res = narrow_64to(
+                        binop(Iop_Add64,
+                              widen_Sto64(getVReg(vs2, offset, ty), ty),
+                              getIReg64(rs1)),
+                        sew);
+      if (vm == 0) {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0 /* v0 */, mask_outer_offset,
+                                             Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, res, getVReg(vd, offset, ty));
+      }
+      putVReg(irsb, vd, offset, res);
+   }
+
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_vmsne_vv(/*MB_OUT*/ DisResult* dres,
                          /*OUT*/ IRSB*         irsb,
                          UInt                  insn,
@@ -4783,6 +4826,66 @@ static Bool dis_opivv(/*MB_OUT*/ DisResult* dres,
    return False;
 }
 
+/* OPMVV funct6 = 010010 (vxunary0): vzext/vsext to SEW from SEW/{2,4,8}.
+   vs1 selects the variant. */
+static Bool dis_vext(/*MB_OUT*/ DisResult* dres,
+                     /*OUT*/ IRSB*         irsb,
+                     UInt                  insn,
+                     Addr                  guest_pc_curr_instr,
+                     VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   UInt op  = INSN(19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt factor;
+   Bool is_signed;
+   const HChar* name;
+   switch (op) {
+   case 0b00010: factor = 8; is_signed = False; name = "vzext.vf8"; break;
+   case 0b00011: factor = 8; is_signed = True;  name = "vsext.vf8"; break;
+   case 0b00100: factor = 4; is_signed = False; name = "vzext.vf4"; break;
+   case 0b00101: factor = 4; is_signed = True;  name = "vsext.vf4"; break;
+   case 0b00110: factor = 2; is_signed = False; name = "vzext.vf2"; break;
+   case 0b00111: factor = 2; is_signed = True;  name = "vsext.vf2"; break;
+   default: return False;
+   }
+
+   UInt sew_b = get_sew(guest) / 8;
+   UInt src_b = sew_b / factor;
+   if (src_b == 0)
+      return False;                    /* SEW too small for this factor */
+   IRType src_ty = integerIRTypeOfSize(src_b);
+   IRType dst_ty = integerIRTypeOfSize(sew_b);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt src_offset = i * src_b;
+      UInt dst_offset = i * sew_b;
+      IRExpr* src = getVReg(vs2, src_offset, src_ty);
+      IRExpr* w64 = is_signed ? widen_Sto64(src, src_ty)
+                              : widen_Uto64(src, src_ty);
+      IRExpr* res = narrow_64to(w64, sew_b * 8);
+      if (vm == 0) {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0, mask_outer_offset, Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, res, getVReg(vd, dst_offset, dst_ty));
+      }
+      putVReg(irsb, vd, dst_offset, res);
+   }
+
+   DIP("%s v%u, v%u\n", name, vd, vs2);
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_opmvv(/*MB_OUT*/ DisResult* dres,
                       /*OUT*/ IRSB*         irsb,
                       UInt                  insn,
@@ -4792,6 +4895,8 @@ static Bool dis_opmvv(/*MB_OUT*/ DisResult* dres,
    UInt funct6 = INSN(31, 26);
 
    switch (funct6) {
+   case 0b010010:
+      return dis_vext(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b011010:
       return dis_vmor_mm(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b010000:
@@ -4902,6 +5007,8 @@ static Bool dis_opivx(/*MB_OUT*/ DisResult* dres,
    UInt funct6 = INSN(31, 26);
 
    switch (funct6) {
+   case 0b000000:
+      return dis_vadd_vx(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b010111:
       return dis_vmerge_vxm(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b011110:
