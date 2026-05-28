@@ -4360,6 +4360,48 @@ static Bool dis_vadd_vv(/*MB_OUT*/ DisResult* dres,
    return True;
 }
 
+static Bool dis_vadd_vi(/*MB_OUT*/ DisResult* dres,
+                        /*OUT*/ IRSB*         irsb,
+                        UInt                  insn,
+                        Addr                  guest_pc_curr_instr,
+                        VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   ULong imm = sext_slice_ulong(insn, 19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt sew   = get_sew(guest);
+   UInt sew_b = sew / 8;
+   IRType ty  = integerIRTypeOfSize(sew_b);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt offset = i * sew_b;
+      IRExpr* res = narrow_64to(
+                        binop(Iop_Add64,
+                              widen_Sto64(getVReg(vs2, offset, ty), ty),
+                              mkU64(imm)),
+                        sew);
+      if (vm == 0) {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0 /* v0 */, mask_outer_offset,
+                                             Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, res, getVReg(vd, offset, ty));
+      }
+      putVReg(irsb, vd, offset, res);
+   }
+
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_vmsne_vv(/*MB_OUT*/ DisResult* dres,
                          /*OUT*/ IRSB*         irsb,
                          UInt                  insn,
@@ -4642,6 +4684,52 @@ static Bool dis_vmv_vi(/*MB_OUT*/ DisResult* dres,
    return True;
 }
 
+/* vmerge.vvm vd, vs2, vs1, v0 (vm=0) ->
+      vd[i] = v0.mask[i] ? vs1[i] : vs2[i]
+   vmv.v.v vd, vs1 (vm=1, vs2 must be 0) ->
+      vd[i] = vs1[i]
+   Both share funct6 010111 in OPIVV.  */
+static Bool dis_vmerge_vvm(/*MB_OUT*/ DisResult* dres,
+                           /*OUT*/ IRSB*         irsb,
+                           UInt                  insn,
+                           Addr                  guest_pc_curr_instr,
+                           VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   UInt vs1 = INSN(19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt sew_b = get_sew(guest) / 8;
+   IRType ty  = integerIRTypeOfSize(sew_b);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt offset = i * sew_b;
+      IRExpr* res;
+      if (vm == 1) {
+         /* vmv.v.v: just copy vs1[i] */
+         res = getVReg(vs1, offset, ty);
+      } else {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0 /* v0 */, mask_outer_offset,
+                                             Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, getVReg(vs1, offset, ty),
+                                 getVReg(vs2, offset, ty));
+      }
+      putVReg(irsb, vd, offset, res);
+   }
+
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_opivv(/*MB_OUT*/ DisResult* dres,
                       /*OUT*/ IRSB*         irsb,
                       UInt                  insn,
@@ -4653,6 +4741,8 @@ static Bool dis_opivv(/*MB_OUT*/ DisResult* dres,
    switch (funct6) {
    case 0b000000:
       return dis_vadd_vv(dres, irsb, insn, guest_pc_curr_instr, guest);
+   case 0b010111:
+      return dis_vmerge_vvm(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b011001:
       return dis_vmsne_vv(dres, irsb, insn, guest_pc_curr_instr, guest);
    default:
@@ -4708,6 +4798,8 @@ static Bool dis_opivi(/*MB_OUT*/ DisResult* dres,
    UInt vm = INSN(25, 25);
 
    switch (funct6) {
+   case 0b000000:
+      return dis_vadd_vi(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b011000:
       return dis_vmseq_vi(dres, irsb, insn, guest_pc_curr_instr, guest);
    case 0b010111:
@@ -4771,11 +4863,37 @@ static Bool dis_ldst(/*MB_OUT*/ DisResult* dres,
 
    // TODO: only part of  all ld/st instructions are handled
    if (!(mew_mop == 0b000 &&
-         (umop == 0b00000 || umop == 0b10000))) {  // ignore fault-only-first
+         (umop == 0b00000 || umop == 0b10000 ||
+          umop == 0b01011))) {  // ignore fault-only-first
       return False;
    }
 
    Bool is_load = INSN(6, 0) == 0b0000111;
+
+   /* vlm.v / vsm.v: unit-stride mask load/store, EEW=8, vm must be 1,
+      transfer ceil(VL/8) bytes between memory and vd. */
+   if (umop == 0b01011) {
+      if (vm != 1 || width != 0b000) {
+         return False;
+      }
+      ULong nbytes = (guest->guest_vl + 7) / 8;
+      UInt offset = 0;
+      for (ULong b = 0; b < nbytes; ++b) {
+         IRExpr* addr = binop(Iop_Add64, getIReg64(rs1), mkU64(offset));
+         if (is_load) {
+            putVReg(irsb, vd, offset, loadLE(Ity_I8, addr));
+         } else {
+            storeLE(irsb, addr, getVReg(vd, offset, Ity_I8));
+         }
+         offset += 1;
+      }
+      DIP("%s v%u, (%s)  # %llu byte(s)\n", is_load ? "vlm.v" : "vsm.v",
+          vd, nameIReg(rs1), nbytes);
+      putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+      dres->whatNext    = Dis_StopHere;
+      dres->jk_StopHere = Ijk_TooManyIR;
+      return True;
+   }
 
    DIP("%s - vl: %llu, insn: %x, vtype: %llx, vreg: %s\n",
        is_load ? "vload" : "vstore",
