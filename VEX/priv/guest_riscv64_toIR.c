@@ -4911,13 +4911,63 @@ static Bool dis_opivx(/*MB_OUT*/ DisResult* dres,
    }
 }
 
+/* vmul.vx vd, vs2, rs1: vd[i] = (vs2[i] * rs1)[SEW-1:0]
+   (low SEW bits of the SEW x SEW -> 2*SEW product). */
+static Bool dis_vmul_vx(/*MB_OUT*/ DisResult* dres,
+                        /*OUT*/ IRSB*         irsb,
+                        UInt                  insn,
+                        Addr                  guest_pc_curr_instr,
+                        VexGuestRISCV64State* guest)
+{
+   UInt vm  = INSN(25, 25);
+   UInt vs2 = INSN(24, 20);
+   UInt rs1 = INSN(19, 15);
+   UInt vd  = INSN(11, 7);
+
+   UInt sew   = get_sew(guest);
+   UInt sew_b = sew / 8;
+   IRType ty  = integerIRTypeOfSize(sew_b);
+
+   for (UInt i = 0; i < guest->guest_vl; ++i) {
+      UInt offset = i * sew_b;
+      IRExpr* res = narrow_64to(
+                        binop(Iop_Mul64,
+                              widen_Sto64(getVReg(vs2, offset, ty), ty),
+                              getIReg64(rs1)),
+                        sew);
+      if (vm == 0) {
+         UInt mask_outer_offset = i / 64 * 8;
+         UInt mask_inner_offset = i % 64;
+         IRExpr* guard = binop(Iop_CmpNE64,
+                               mkU64(0),
+                               binop(Iop_And64,
+                                     getVReg(0, mask_outer_offset, Ity_I64),
+                                     mkU64(1UL << mask_inner_offset)));
+         res = IRExpr_ITE(guard, res, getVReg(vd, offset, ty));
+      }
+      putVReg(irsb, vd, offset, res);
+   }
+
+   putPC(irsb, mkU64(guest_pc_curr_instr + 4));
+   dres->whatNext    = Dis_StopHere;
+   dres->jk_StopHere = Ijk_TooManyIR;
+   return True;
+}
+
 static Bool dis_opmvx(/*MB_OUT*/ DisResult* dres,
                       /*OUT*/ IRSB*         irsb,
                       UInt                  insn,
                       Addr                  guest_pc_curr_instr,
                       VexGuestRISCV64State* guest)
 {
-   return False;
+   UInt funct6 = INSN(31, 26);
+
+   switch (funct6) {
+   case 0b100101:
+      return dis_vmul_vx(dres, irsb, insn, guest_pc_curr_instr, guest);
+   default:
+      return False;
+   }
 }
 
 static UInt decode_eew(UInt raw_eew)
