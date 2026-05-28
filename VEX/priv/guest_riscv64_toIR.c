@@ -1128,6 +1128,102 @@ static Bool dis_RV64C(/*MB_OUT*/ DisResult* dres,
       return True;
    }
 
+   /* ---- Zcb: c.mul rd_rs1, rs2 (quadrant 01) ------------- */
+   if (INSN(1, 0) == 0b01 && INSN(15, 10) == 0b100111 &&
+       INSN(6, 5) == 0b10) {
+      UInt rd_rs1 = INSN(9, 7) + 8;
+      UInt rs2    = INSN(4, 2) + 8;
+      putIReg64(irsb, rd_rs1,
+                binop(Iop_Mul64, getIReg64(rd_rs1), getIReg64(rs2)));
+      DIP("c.mul %s, %s\n", nameIReg(rd_rs1), nameIReg(rs2));
+      return True;
+   }
+
+   /* -- Zcb: c.{zext,sext}.{b,h}, c.zext.w, c.not rd_rs1 --- */
+   if (INSN(1, 0) == 0b01 && INSN(15, 10) == 0b100111 &&
+       INSN(6, 5) == 0b11) {
+      UInt rd_rs1 = INSN(9, 7) + 8;
+      UInt op     = INSN(4, 2);
+      const HChar* name = NULL;
+      IRExpr* expr = NULL;
+      switch (op) {
+      case 0b000: name = "c.zext.b";
+         expr = binop(Iop_And64, getIReg64(rd_rs1), mkU64(0xFFULL));
+         break;
+      case 0b001: name = "c.sext.b";
+         expr = binop(Iop_Sar64,
+                      binop(Iop_Shl64, getIReg64(rd_rs1), mkU8(56)),
+                      mkU8(56));
+         break;
+      case 0b010: name = "c.zext.h";
+         expr = binop(Iop_And64, getIReg64(rd_rs1), mkU64(0xFFFFULL));
+         break;
+      case 0b011: name = "c.sext.h";
+         expr = binop(Iop_Sar64,
+                      binop(Iop_Shl64, getIReg64(rd_rs1), mkU8(48)),
+                      mkU8(48));
+         break;
+      case 0b100: name = "c.zext.w";
+         expr = binop(Iop_And64, getIReg64(rd_rs1), mkU64(0xFFFFFFFFULL));
+         break;
+      case 0b101: name = "c.not";
+         expr = unop(Iop_Not64, getIReg64(rd_rs1));
+         break;
+      }
+      if (name != NULL) {
+         putIReg64(irsb, rd_rs1, expr);
+         DIP("%s %s\n", name, nameIReg(rd_rs1));
+         return True;
+      }
+   }
+
+   /* ---- Zcb: c.lbu / c.lhu / c.lh / c.sb / c.sh (Q0) ----- */
+   if (INSN(1, 0) == 0b00 && INSN(15, 13) == 0b100) {
+      UInt funct3hi = INSN(12, 10);
+      UInt rs1      = INSN(9, 7) + 8;
+      UInt rd_rs2   = INSN(4, 2) + 8;
+      if (funct3hi == 0b000) {
+         /* c.lbu rd', uimm(rs1'); uimm = {bit5, bit6} (note swapped) */
+         UInt uimm = (INSN(5, 5) << 1) | INSN(6, 6);
+         putIReg64(irsb, rd_rs2,
+                   unop(Iop_8Uto64,
+                        loadLE(Ity_I8,
+                               binop(Iop_Add64, getIReg64(rs1),
+                                     mkU64(uimm)))));
+         DIP("c.lbu %s, %u(%s)\n", nameIReg(rd_rs2), uimm, nameIReg(rs1));
+         return True;
+      }
+      if (funct3hi == 0b001) {
+         /* c.lhu / c.lh; bit6=0 -> lhu, bit6=1 -> lh; uimm = {bit5} << 1 */
+         Bool is_signed = INSN(6, 6) == 0b1;
+         UInt uimm = INSN(5, 5) << 1;
+         putIReg64(irsb, rd_rs2,
+                   unop(is_signed ? Iop_16Sto64 : Iop_16Uto64,
+                        loadLE(Ity_I16,
+                               binop(Iop_Add64, getIReg64(rs1),
+                                     mkU64(uimm)))));
+         DIP("c.%s %s, %u(%s)\n", is_signed ? "lh" : "lhu",
+             nameIReg(rd_rs2), uimm, nameIReg(rs1));
+         return True;
+      }
+      if (funct3hi == 0b010) {
+         /* c.sb rs2', uimm(rs1'); uimm = {bit5, bit6} */
+         UInt uimm = (INSN(5, 5) << 1) | INSN(6, 6);
+         storeLE(irsb, binop(Iop_Add64, getIReg64(rs1), mkU64(uimm)),
+                 unop(Iop_64to8, getIReg64(rd_rs2)));
+         DIP("c.sb %s, %u(%s)\n", nameIReg(rd_rs2), uimm, nameIReg(rs1));
+         return True;
+      }
+      if (funct3hi == 0b011 && INSN(6, 6) == 0b0) {
+         /* c.sh rs2', uimm(rs1'); uimm = {bit5} << 1 */
+         UInt uimm = INSN(5, 5) << 1;
+         storeLE(irsb, binop(Iop_Add64, getIReg64(rs1), mkU64(uimm)),
+                 unop(Iop_64to16, getIReg64(rd_rs2)));
+         DIP("c.sh %s, %u(%s)\n", nameIReg(rd_rs2), uimm, nameIReg(rs1));
+         return True;
+      }
+   }
+
    /* -------------------- c.j imm[11:1] -------------------- */
    if (INSN(1, 0) == 0b01 && INSN(15, 13) == 0b101) {
       UInt imm11_1 = INSN(12, 12) << 10 | INSN(8, 8) << 9 | INSN(10, 9) << 7 |
