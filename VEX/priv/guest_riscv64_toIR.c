@@ -4076,8 +4076,16 @@ static inline Long sext_slice_ulong(ULong value, UInt bmax, UInt bmin)
 
 static ULong helper_vsetvl(VexGuestRISCV64State* guest, ULong avl, ULong vtype)
 {
-   UInt sew = SLICE_UInt(vtype, 5, 3);
-   Int lmul = sext_slice_ulong(vtype, 3, 0);
+   /* vtype layout (RVV 1.0):
+        bits[2:0] = vlmul (signed 3-bit, encodes LMUL = 2^vlmul)
+        bits[5:3] = vsew  (SEW = 8 << vsew)
+        bit[6]    = vta
+        bit[7]    = vma
+      vlmul is _three_ bits, not four -- the original RFC mistakenly
+      extracted bits[3:0], so mf2 (3-bit 0b111 = -1) was sign-extended
+      from 4-bit 0b0111 = +7 and VLMAX collapsed to zero. */
+   UInt sew  = SLICE_UInt(vtype, 5, 3);
+   Int  lmul = sext_slice_ulong(vtype, 2, 0);
 
    ULong vlmax = VLEN >> (sew + 3 - lmul);
    ULong vl = guest->guest_vl;
