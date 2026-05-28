@@ -2049,6 +2049,493 @@ static Bool dis_RV64M(/*MB_OUT*/ DisResult* dres,
    return False;
 }
 
+/* Helper: zero-extend the low 32 bits of a 64-bit value. */
+static IRExpr* zext_32_to_64(IRExpr* e)
+{
+   return binop(Iop_And64, e, mkU64(0xFFFFFFFFULL));
+}
+
+static Bool dis_RV64Zb(/*MB_OUT*/ DisResult* dres,
+                       /*OUT*/ IRSB*         irsb,
+                       UInt                  insn)
+{
+   /* ----- RV64 bit-manipulation: Zba, Zbb, Zbs, Zicond ---- */
+
+   /* ----- Zba: sh{1,2,3}add rd, rs1, rs2 (opcode 0x33) ---- */
+   if (INSN(6, 0) == 0b0110011 && INSN(31, 25) == 0b0010000) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      UInt shamt  = 0;
+      const HChar* name = NULL;
+      if      (funct3 == 0b010) { shamt = 1; name = "sh1add"; }
+      else if (funct3 == 0b100) { shamt = 2; name = "sh2add"; }
+      else if (funct3 == 0b110) { shamt = 3; name = "sh3add"; }
+      if (name != NULL) {
+         if (rd != 0) {
+            putIReg64(irsb, rd,
+                      binop(Iop_Add64,
+                            binop(Iop_Shl64, getIReg64(rs1), mkU8(shamt)),
+                            getIReg64(rs2)));
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* --- Zba: sh{1,2,3}add.uw rd, rs1, rs2 (opcode 0x3B) --- */
+   if (INSN(6, 0) == 0b0111011 && INSN(31, 25) == 0b0010000) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      UInt shamt  = 0;
+      const HChar* name = NULL;
+      if      (funct3 == 0b010) { shamt = 1; name = "sh1add.uw"; }
+      else if (funct3 == 0b100) { shamt = 2; name = "sh2add.uw"; }
+      else if (funct3 == 0b110) { shamt = 3; name = "sh3add.uw"; }
+      if (name != NULL) {
+         if (rd != 0) {
+            putIReg64(irsb, rd,
+                      binop(Iop_Add64,
+                            binop(Iop_Shl64, zext_32_to_64(getIReg64(rs1)),
+                                  mkU8(shamt)),
+                            getIReg64(rs2)));
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* ----- Zba: add.uw rd, rs1, rs2 (opcode 0x3B) ---------- */
+   if (INSN(6, 0) == 0b0111011 && INSN(31, 25) == 0b0000100 &&
+       INSN(14, 12) == 0b000) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      UInt rs2 = INSN(24, 20);
+      if (rd != 0)
+         putIReg64(irsb, rd, binop(Iop_Add64, zext_32_to_64(getIReg64(rs1)),
+                                   getIReg64(rs2)));
+      if (rs2 == 0)
+         DIP("zext.w %s, %s\n", nameIReg(rd), nameIReg(rs1));
+      else
+         DIP("add.uw %s, %s, %s\n", nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+      return True;
+   }
+
+   /* ----- Zba: slli.uw rd, rs1, shamt (opcode 0x1B) ------- */
+   if (INSN(6, 0) == 0b0011011 && INSN(14, 12) == 0b001 &&
+       INSN(31, 26) == 0b000010) {
+      UInt rd    = INSN(11, 7);
+      UInt rs1   = INSN(19, 15);
+      UInt shamt = INSN(25, 20);
+      if (rd != 0)
+         putIReg64(irsb, rd,
+                   binop(Iop_Shl64, zext_32_to_64(getIReg64(rs1)),
+                         mkU8(shamt)));
+      DIP("slli.uw %s, %s, %u\n", nameIReg(rd), nameIReg(rs1), shamt);
+      return True;
+   }
+
+   /* ----- Zbb: andn/orn/xnor rd, rs1, rs2 (opcode 0x33) ---- */
+   if (INSN(6, 0) == 0b0110011 && INSN(31, 25) == 0b0100000) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      if (funct3 == 0b111 || funct3 == 0b110 || funct3 == 0b100) {
+         const HChar* name;
+         IROp op;
+         switch (funct3) {
+         case 0b111: name = "andn"; op = Iop_And64; break;
+         case 0b110: name = "orn";  op = Iop_Or64;  break;
+         case 0b100: name = "xnor"; op = Iop_Xor64; break;
+         default: vassert(0);
+         }
+         if (rd != 0) {
+            IRExpr* not_rs2 = unop(Iop_Not64, getIReg64(rs2));
+            IRExpr* expr = (funct3 == 0b100)
+               ? unop(Iop_Not64, binop(Iop_Xor64, getIReg64(rs1),
+                                       getIReg64(rs2)))
+               : binop(op, getIReg64(rs1), not_rs2);
+            putIReg64(irsb, rd, expr);
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* --- Zbb: max/maxu/min/minu rd, rs1, rs2 (opcode 0x33) -- */
+   if (INSN(6, 0) == 0b0110011 && INSN(31, 25) == 0b0000101) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      const HChar* name = NULL;
+      IROp cmp = Iop_INVALID;
+      Bool want_smaller = False;
+      switch (funct3) {
+      case 0b100: name = "min";  cmp = Iop_CmpLT64S; want_smaller = True;  break;
+      case 0b101: name = "minu"; cmp = Iop_CmpLT64U; want_smaller = True;  break;
+      case 0b110: name = "max";  cmp = Iop_CmpLT64S; want_smaller = False; break;
+      case 0b111: name = "maxu"; cmp = Iop_CmpLT64U; want_smaller = False; break;
+      }
+      if (name != NULL) {
+         if (rd != 0) {
+            IRExpr* a = getIReg64(rs1);
+            IRExpr* b = getIReg64(rs2);
+            /* CmpLT(a,b) is True when a<b; pick a if we want smaller. */
+            IRExpr* res = want_smaller
+               ? IRExpr_ITE(binop(cmp, a, b), a, b)
+               : IRExpr_ITE(binop(cmp, a, b), b, a);
+            putIReg64(irsb, rd, res);
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* --- Zbb: clz/ctz/cpop/sext.b/sext.h/orc.b/rev8 rd, rs1
+      (opcode 0x13 OP-IMM) -------------------------------------- */
+   if (INSN(6, 0) == 0b0010011 && INSN(14, 12) == 0b001 &&
+       INSN(31, 25) == 0b0110000) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      UInt rs2 = INSN(24, 20);
+      const HChar* name = NULL;
+      IRExpr* expr = NULL;
+      switch (rs2) {
+      case 0b00000: name = "clz";    expr = unop(Iop_ClzNat64, getIReg64(rs1)); break;
+      case 0b00001: name = "ctz";    expr = unop(Iop_CtzNat64, getIReg64(rs1)); break;
+      case 0b00010: name = "cpop";   expr = unop(Iop_PopCount64, getIReg64(rs1)); break;
+      case 0b00100: name = "sext.b";
+         expr = binop(Iop_Sar64,
+                      binop(Iop_Shl64, getIReg64(rs1), mkU8(56)),
+                      mkU8(56));
+         break;
+      case 0b00101: name = "sext.h";
+         expr = binop(Iop_Sar64,
+                      binop(Iop_Shl64, getIReg64(rs1), mkU8(48)),
+                      mkU8(48));
+         break;
+      }
+      if (name != NULL) {
+         if (rd != 0)
+            putIReg64(irsb, rd, expr);
+         DIP("%s %s, %s\n", name, nameIReg(rd), nameIReg(rs1));
+         return True;
+      }
+   }
+
+   /* --- Zbb: clzw/ctzw/cpopw rd, rs1 (opcode 0x1B) -------- */
+   if (INSN(6, 0) == 0b0011011 && INSN(14, 12) == 0b001 &&
+       INSN(31, 25) == 0b0110000) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      UInt rs2 = INSN(24, 20);
+      const HChar* name = NULL;
+      IRExpr* expr32 = NULL;
+      switch (rs2) {
+      case 0b00000: name = "clzw";  expr32 = unop(Iop_ClzNat32, getIReg32(rs1)); break;
+      case 0b00001: name = "ctzw";  expr32 = unop(Iop_CtzNat32, getIReg32(rs1)); break;
+      case 0b00010: name = "cpopw"; expr32 = unop(Iop_PopCount32, getIReg32(rs1)); break;
+      }
+      if (name != NULL) {
+         if (rd != 0)
+            putIReg32(irsb, rd, expr32);
+         DIP("%s %s, %s\n", name, nameIReg(rd), nameIReg(rs1));
+         return True;
+      }
+   }
+
+   /* ----- Zbb: zext.h rd, rs1 (opcode 0x3B) --------------- */
+   if (INSN(6, 0) == 0b0111011 && INSN(31, 25) == 0b0000100 &&
+       INSN(14, 12) == 0b100 && INSN(24, 20) == 0b00000) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      if (rd != 0)
+         putIReg64(irsb, rd,
+                   binop(Iop_And64, getIReg64(rs1), mkU64(0xFFFFULL)));
+      DIP("zext.h %s, %s\n", nameIReg(rd), nameIReg(rs1));
+      return True;
+   }
+
+   /* ----- Zbb: orc.b rd, rs1 (opcode 0x13) ---------------- */
+   /* For each byte, set all 8 bits to 1 if byte is non-zero, else 0. */
+   if (INSN(6, 0) == 0b0010011 && INSN(14, 12) == 0b101 &&
+       INSN(31, 20) == 0b001010000111) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      if (rd != 0) {
+         /* Build per-byte CmpNEZ for a 64-bit value via a dirty helper or
+            by manual expansion.  Use CmpNEZ8 on each lane:
+            Iop_CmpNEZ8 isn't directly usable on scalar 64.  Instead,
+            implement using: for each byte b, ((b | -b) >> 7) & 1 then
+            multiply by 0xFF.  Easier: x' = x | (x>>1) | (x>>2) | ... | (x>>7),
+            but that bleeds across bytes.  Use a saturated approach:
+            mask = (x & 0x7f7f...) + 0x7f7f... | x; then mask & 0x8080...;
+            then replicate top bit of each byte down. */
+         IRTemp x = newTemp(irsb, Ity_I64);
+         assign(irsb, x, getIReg64(rs1));
+         IRExpr* x_or_high = binop(
+            Iop_Or64,
+            binop(Iop_Add64,
+                  binop(Iop_And64, mkexpr(x), mkU64(0x7F7F7F7F7F7F7F7FULL)),
+                  mkU64(0x7F7F7F7F7F7F7F7FULL)),
+            mkexpr(x));
+         IRExpr* high_bits = binop(Iop_And64, x_or_high,
+                                   mkU64(0x8080808080808080ULL));
+         /* Replicate top bit downwards in each byte: subtract (top>>7) from
+            top gives 0xFF if top set, 0x00 if not. */
+         IRExpr* top_shifted = binop(Iop_Shr64, high_bits, mkU8(7));
+         IRExpr* expanded   = binop(Iop_Sub64, high_bits, top_shifted);
+         /* expanded == 0xFF in bytes where top set, 0x00 otherwise. */
+         putIReg64(irsb, rd, expanded);
+      }
+      DIP("orc.b %s, %s\n", nameIReg(rd), nameIReg(rs1));
+      return True;
+   }
+
+   /* ----- Zbb: rev8 rd, rs1 (opcode 0x13) ----------------- */
+   if (INSN(6, 0) == 0b0010011 && INSN(14, 12) == 0b101 &&
+       INSN(31, 20) == 0b011010111000) {
+      UInt rd  = INSN(11, 7);
+      UInt rs1 = INSN(19, 15);
+      if (rd != 0) {
+         /* Byte-reverse 64-bit value with shifts and masks. */
+         IRTemp x = newTemp(irsb, Ity_I64);
+         assign(irsb, x, getIReg64(rs1));
+         /* swap byte pairs */
+         IRExpr* s1 = binop(
+            Iop_Or64,
+            binop(Iop_Shr64,
+                  binop(Iop_And64, mkexpr(x), mkU64(0xFF00FF00FF00FF00ULL)),
+                  mkU8(8)),
+            binop(Iop_Shl64,
+                  binop(Iop_And64, mkexpr(x), mkU64(0x00FF00FF00FF00FFULL)),
+                  mkU8(8)));
+         IRTemp t1 = newTemp(irsb, Ity_I64);
+         assign(irsb, t1, s1);
+         /* swap u16 pairs */
+         IRExpr* s2 = binop(
+            Iop_Or64,
+            binop(Iop_Shr64,
+                  binop(Iop_And64, mkexpr(t1), mkU64(0xFFFF0000FFFF0000ULL)),
+                  mkU8(16)),
+            binop(Iop_Shl64,
+                  binop(Iop_And64, mkexpr(t1), mkU64(0x0000FFFF0000FFFFULL)),
+                  mkU8(16)));
+         IRTemp t2 = newTemp(irsb, Ity_I64);
+         assign(irsb, t2, s2);
+         /* swap u32 halves */
+         IRExpr* s3 = binop(
+            Iop_Or64,
+            binop(Iop_Shr64, mkexpr(t2), mkU8(32)),
+            binop(Iop_Shl64, mkexpr(t2), mkU8(32)));
+         putIReg64(irsb, rd, s3);
+      }
+      DIP("rev8 %s, %s\n", nameIReg(rd), nameIReg(rs1));
+      return True;
+   }
+
+   /* --- Zbb: rol/ror rd, rs1, rs2 (opcode 0x33) ----------- */
+   if (INSN(6, 0) == 0b0110011 && INSN(31, 25) == 0b0110000) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      if (funct3 == 0b001 || funct3 == 0b101) {
+         const HChar* name = (funct3 == 0b001) ? "rol" : "ror";
+         Bool is_left = (funct3 == 0b001);
+         if (rd != 0) {
+            IRExpr* shamt = binop(Iop_And64, getIReg64(rs2), mkU64(63));
+            IRExpr* shamt8 = unop(Iop_64to8, shamt);
+            IRExpr* nshamt8 = unop(Iop_64to8,
+                                   binop(Iop_And64,
+                                         binop(Iop_Sub64, mkU64(64), shamt),
+                                         mkU64(63)));
+            IRExpr* part_a = binop(is_left ? Iop_Shl64 : Iop_Shr64,
+                                   getIReg64(rs1), shamt8);
+            IRExpr* part_b = binop(is_left ? Iop_Shr64 : Iop_Shl64,
+                                   getIReg64(rs1), nshamt8);
+            putIReg64(irsb, rd, binop(Iop_Or64, part_a, part_b));
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* ----- Zbb: rolw/rorw rd, rs1, rs2 (opcode 0x3B) ------- */
+   if (INSN(6, 0) == 0b0111011 && INSN(31, 25) == 0b0110000) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      if (funct3 == 0b001 || funct3 == 0b101) {
+         const HChar* name = (funct3 == 0b001) ? "rolw" : "rorw";
+         Bool is_left = (funct3 == 0b001);
+         if (rd != 0) {
+            IRExpr* shamt = binop(Iop_And32, getIReg32(rs2), mkU32(31));
+            IRExpr* shamt8 = unop(Iop_32to8, shamt);
+            IRExpr* nshamt8 = unop(Iop_32to8,
+                                   binop(Iop_And32,
+                                         binop(Iop_Sub32, mkU32(32), shamt),
+                                         mkU32(31)));
+            IRExpr* part_a = binop(is_left ? Iop_Shl32 : Iop_Shr32,
+                                   getIReg32(rs1), shamt8);
+            IRExpr* part_b = binop(is_left ? Iop_Shr32 : Iop_Shl32,
+                                   getIReg32(rs1), nshamt8);
+            putIReg32(irsb, rd, binop(Iop_Or32, part_a, part_b));
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* ----- Zbb: rori rd, rs1, shamt (opcode 0x13) ---------- */
+   if (INSN(6, 0) == 0b0010011 && INSN(14, 12) == 0b101 &&
+       INSN(31, 26) == 0b011000) {
+      UInt rd    = INSN(11, 7);
+      UInt rs1   = INSN(19, 15);
+      UInt shamt = INSN(25, 20);
+      if (rd != 0) {
+         if (shamt == 0) {
+            putIReg64(irsb, rd, getIReg64(rs1));
+         } else {
+            putIReg64(irsb, rd,
+                      binop(Iop_Or64,
+                            binop(Iop_Shr64, getIReg64(rs1), mkU8(shamt)),
+                            binop(Iop_Shl64, getIReg64(rs1),
+                                  mkU8(64 - shamt))));
+         }
+      }
+      DIP("rori %s, %s, %u\n", nameIReg(rd), nameIReg(rs1), shamt);
+      return True;
+   }
+
+   /* ----- Zbb: roriw rd, rs1, shamt (opcode 0x1B) --------- */
+   if (INSN(6, 0) == 0b0011011 && INSN(14, 12) == 0b101 &&
+       INSN(31, 25) == 0b0110000) {
+      UInt rd    = INSN(11, 7);
+      UInt rs1   = INSN(19, 15);
+      UInt shamt = INSN(24, 20);
+      if (rd != 0) {
+         if (shamt == 0) {
+            putIReg32(irsb, rd, getIReg32(rs1));
+         } else {
+            putIReg32(irsb, rd,
+                      binop(Iop_Or32,
+                            binop(Iop_Shr32, getIReg32(rs1), mkU8(shamt)),
+                            binop(Iop_Shl32, getIReg32(rs1),
+                                  mkU8(32 - shamt))));
+         }
+      }
+      DIP("roriw %s, %s, %u\n", nameIReg(rd), nameIReg(rs1), shamt);
+      return True;
+   }
+
+   /* ----- Zbs: bclr/bset/binv/bext rd, rs1, rs2 (0x33) ---- */
+   if (INSN(6, 0) == 0b0110011) {
+      UInt funct3 = INSN(14, 12);
+      UInt funct7 = INSN(31, 25);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      const HChar* name = NULL;
+      IRExpr* expr = NULL;
+      IRExpr* shamt = binop(Iop_And64, getIReg64(rs2), mkU64(63));
+      IRExpr* bit = binop(Iop_Shl64, mkU64(1), unop(Iop_64to8, shamt));
+      if (funct3 == 0b001 && funct7 == 0b0100100) {
+         name = "bclr";
+         expr = binop(Iop_And64, getIReg64(rs1), unop(Iop_Not64, bit));
+      } else if (funct3 == 0b001 && funct7 == 0b0010100) {
+         name = "bset";
+         expr = binop(Iop_Or64, getIReg64(rs1), bit);
+      } else if (funct3 == 0b001 && funct7 == 0b0110100) {
+         name = "binv";
+         expr = binop(Iop_Xor64, getIReg64(rs1), bit);
+      } else if (funct3 == 0b101 && funct7 == 0b0100100) {
+         name = "bext";
+         expr = binop(Iop_And64,
+                      binop(Iop_Shr64, getIReg64(rs1), unop(Iop_64to8, shamt)),
+                      mkU64(1));
+      }
+      if (name != NULL) {
+         if (rd != 0)
+            putIReg64(irsb, rd, expr);
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   /* ----- Zbs: bclri/bseti/binvi/bexti rd, rs1, sh (0x13) - */
+   if (INSN(6, 0) == 0b0010011) {
+      UInt funct3 = INSN(14, 12);
+      UInt funct6 = INSN(31, 26);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt shamt  = INSN(25, 20);
+      const HChar* name = NULL;
+      IRExpr* expr = NULL;
+      ULong bit = 1ULL << (shamt & 63);
+      if (funct3 == 0b001 && funct6 == 0b010010) {
+         name = "bclri";
+         expr = binop(Iop_And64, getIReg64(rs1), mkU64(~bit));
+      } else if (funct3 == 0b001 && funct6 == 0b001010) {
+         name = "bseti";
+         expr = binop(Iop_Or64, getIReg64(rs1), mkU64(bit));
+      } else if (funct3 == 0b001 && funct6 == 0b011010) {
+         name = "binvi";
+         expr = binop(Iop_Xor64, getIReg64(rs1), mkU64(bit));
+      } else if (funct3 == 0b101 && funct6 == 0b010010) {
+         name = "bexti";
+         expr = binop(Iop_And64,
+                      binop(Iop_Shr64, getIReg64(rs1), mkU8(shamt)),
+                      mkU64(1));
+      }
+      if (name != NULL) {
+         if (rd != 0)
+            putIReg64(irsb, rd, expr);
+         DIP("%s %s, %s, %u\n", name, nameIReg(rd), nameIReg(rs1), shamt);
+         return True;
+      }
+   }
+
+   /* ----- Zicond: czero.eqz/czero.nez rd, rs1, rs2 -------- */
+   if (INSN(6, 0) == 0b0110011 && INSN(31, 25) == 0b0000111) {
+      UInt funct3 = INSN(14, 12);
+      UInt rd     = INSN(11, 7);
+      UInt rs1    = INSN(19, 15);
+      UInt rs2    = INSN(24, 20);
+      if (funct3 == 0b101 || funct3 == 0b111) {
+         const HChar* name = (funct3 == 0b101) ? "czero.eqz" : "czero.nez";
+         if (rd != 0) {
+            /* czero.eqz: rd = (rs2 == 0) ? 0 : rs1
+               czero.nez: rd = (rs2 != 0) ? 0 : rs1 */
+            IRExpr* cond = binop(Iop_CmpEQ64, getIReg64(rs2), mkU64(0));
+            IRExpr* expr = (funct3 == 0b101)
+               ? IRExpr_ITE(cond, mkU64(0), getIReg64(rs1))
+               : IRExpr_ITE(cond, getIReg64(rs1), mkU64(0));
+            putIReg64(irsb, rd, expr);
+         }
+         DIP("%s %s, %s, %s\n", name, nameIReg(rd), nameIReg(rs1),
+             nameIReg(rs2));
+         return True;
+      }
+   }
+
+   return False;
+}
+
 static Bool dis_RV64A(/*MB_OUT*/ DisResult* dres,
                       /*OUT*/ IRSB*         irsb,
                       UInt                  insn,
@@ -4306,6 +4793,8 @@ static Bool dis_RISCV64_standard(/*MB_OUT*/ DisResult* dres,
       ok = dis_RV64I(dres, irsb, insn, guest_pc_curr_instr);
    if (!ok)
       ok = dis_RV64M(dres, irsb, insn);
+   if (!ok)
+      ok = dis_RV64Zb(dres, irsb, insn);
    if (!ok)
       ok = dis_RV64A(dres, irsb, insn, guest_pc_curr_instr, abiinfo);
    if (!ok)
