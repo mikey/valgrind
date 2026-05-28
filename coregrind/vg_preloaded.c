@@ -118,6 +118,35 @@ void VG_NOTIFY_ON_LOAD(freeres)(Vg_FreeresToRun to_run)
    Wrapper for indirect functions which need to be redirected.
    ------------------------------------------------------------------ */
 
+#if defined(VGP_riscv64_linux)
+/* On riscv64-linux glibc 2.43's IFUNC resolvers take two arguments,
+   uint64_t dl_hwcap in a0 and an __riscv_hwprobe_t function pointer in
+   a1 (see sysdeps/unix/sysv/linux/riscv/multiarch/{memset,memcpy}.c).
+   The default CALL_FN_W_v path below clobbers a0/a1 via its
+   __CALLER_SAVED_REGS asm constraint before the call, so the resolver
+   sees garbage and dereferences a bogus hwprobe_func.  Declare the two
+   args here so GCC keeps them live across the resolver call, and
+   forward them with CALL_FN_W_WW.  Other linux ports either don't pass
+   args to IFUNC resolvers or happen to preserve them through
+   CALL_FN_W_v; if a new case turns up, mirror this pattern. */
+void * VG_NOTIFY_ON_LOAD(ifunc_wrapper) (unsigned long arg1,
+                                         unsigned long arg2);
+void * VG_NOTIFY_ON_LOAD(ifunc_wrapper) (unsigned long arg1,
+                                         unsigned long arg2)
+{
+    OrigFn fn;
+    Addr result = 0;
+    Addr fnentry;
+
+    VALGRIND_GET_ORIG_FN(fn);
+    CALL_FN_W_WW(result, fn, arg1, arg2);
+
+    fnentry = result;
+    VALGRIND_DO_CLIENT_REQUEST_STMT(VG_USERREQ__ADD_IFUNC_TARGET,
+                                    fn.nraddr, fnentry, 0, 0, 0);
+    return (void*)result;
+}
+#else
 void * VG_NOTIFY_ON_LOAD(ifunc_wrapper) (void);
 void * VG_NOTIFY_ON_LOAD(ifunc_wrapper) (void)
 {
@@ -148,6 +177,7 @@ void * VG_NOTIFY_ON_LOAD(ifunc_wrapper) (void)
                                     fn.nraddr, fnentry, 0, 0, 0);
     return (void*)result;
 }
+#endif /* VGP_riscv64_linux */
 
 #elif defined(VGO_darwin)
 
